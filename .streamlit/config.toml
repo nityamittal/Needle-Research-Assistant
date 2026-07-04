@@ -1,0 +1,8 @@
+[server]
+# Cap uploads so anonymous users can't exhaust memory/embedding budget
+# with huge PDFs (value is in MB).
+maxUploadSize = 25
+enableXsrfProtection = true
+
+[browser]
+gatherUsageStats = false

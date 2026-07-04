@@ -161,50 +161,54 @@ def list_kb_documents(limit: int = 200) -> List[Dict[str, Any]]:
 
     return result
 
-def clear_kb_chunks() -> int:
+def clear_kb_chunks() -> List[str]:
     """
     Delete all documents in kb_chunks.
-    Returns: number of docs deleted.
+    Returns: list of deleted chunk ids (so callers can also remove the
+    matching vectors from the Vector Search index).
     """
     col = _db.collection("kb_chunks")
     docs_iter = col.stream()
 
     batch = _db.batch()
-    count = 0
+    deleted_ids: List[str] = []
 
-    for i, doc in enumerate(docs_iter, start=1):
+    for doc in docs_iter:
         batch.delete(doc.reference)
-        count = i
-        if i % 400 == 0:
+        deleted_ids.append(doc.id)
+        if len(deleted_ids) % 400 == 0:
             batch.commit()
             batch = _db.batch()
 
-    if count and (count % 400 != 0):
+    if deleted_ids and (len(deleted_ids) % 400 != 0):
         batch.commit()
 
-    return count
-def delete_kb_document(doc_id_prefix: str) -> int:
+    return deleted_ids
+
+
+def delete_kb_document(doc_id_prefix: str) -> List[str]:
     """
     Delete all kb_chunks whose document id starts with doc_id_prefix.
-    Returns number of chunks deleted.
+    Returns: list of deleted chunk ids (so callers can also remove the
+    matching vectors from the Vector Search index).
     """
     col = _db.collection("kb_chunks")
     docs_iter = col.stream()
 
     batch = _db.batch()
-    count = 0
+    deleted_ids: List[str] = []
 
     prefix = str(doc_id_prefix)
     # our chunk ids look like f"{doc_id_prefix}_{i}"
     for doc in docs_iter:
         if doc.id.startswith(prefix + "_"):
             batch.delete(doc.reference)
-            count += 1
-            if count % 400 == 0:
+            deleted_ids.append(doc.id)
+            if len(deleted_ids) % 400 == 0:
                 batch.commit()
                 batch = _db.batch()
 
-    if count and (count % 400 != 0):
+    if deleted_ids and (len(deleted_ids) % 400 != 0):
         batch.commit()
 
-    return count
+    return deleted_ids

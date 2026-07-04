@@ -1,17 +1,31 @@
-streamlit==1.33.0
-python-dotenv==1.0.1
+# Web UI
+streamlit==1.58.0
 
-pandas==2.0.0
-requests==2.31.0
-arxiv==2.1.0
-PyMuPDF==1.24.2
+# Config loading (.env files)
+python-dotenv==1.2.2
 
-langchain-community==0.0.33
+# Data handling
+pandas==2.3.3
 
-google-cloud-aiplatform==1.70.0
+# HTTP calls (arXiv PDFs, OpenCitations, Crossref)
+# Pinned to the 2.32 line because arxiv==2.4.1 requires requests~=2.32.0;
+# 2.32.4+ contains the fixes for CVE-2024-35195 and CVE-2024-47081.
+requests==2.32.5
 
-pinecone-client==3.2.2
+# arXiv metadata / PDF lookup
+arxiv==2.4.1
 
-google-cloud-firestore==2.16.0
+# PDF text extraction (imported as `fitz`)
+PyMuPDF==1.28.0
 
-vertexai>=1.0.0
+# Google Cloud: Vertex AI (LLM + embeddings + Vector Search) and Firestore.
+# NOTE: the `vertexai` package ships inside google-cloud-aiplatform;
+# it must not be listed separately.
+google-cloud-aiplatform==1.159.0
+google-cloud-firestore==2.28.0
+
+# Removed on purpose (see PROJECT_GUIDE.md):
+# - pinecone-client       -> never imported anywhere (dead dependency)
+# - langchain-community   -> only used for PyMuPDFLoader; replaced with
+#                            direct PyMuPDF calls (fewer CVEs, less surface)
+# - vertexai              -> already included in google-cloud-aiplatform

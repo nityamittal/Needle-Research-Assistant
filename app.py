@@ -1,23 +1,73 @@
+import hmac
+import html
+import logging
 import os
 import tempfile
-import html
 
 from citations import citation_count_for_year, citation_count_all_years
 from pdf_references import extract_references_from_pdf, annotate_results
-
-
 
 import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
 
-from pdf2pdf import extract_text, generate_embeddings, query_pinecone, prompt_to_query
-from chatpdf import upsert_kb, upsert_pdf_file, chat as kb_chat, clear_kb
-from metadata_store import get_kb_description, set_kb_description, list_kb_documents, delete_kb_document
+from pdf2pdf import extract_text, generate_embeddings, query_vector_search, prompt_to_query
+from chatpdf import (
+    upsert_kb,
+    upsert_pdf_file,
+    chat as kb_chat,
+    clear_kb,
+    delete_kb_document,
+)
+from metadata_store import get_kb_description, set_kb_description, list_kb_documents
+from vertex_client import default_gen_options
 from guide import render_section_heading, home_ui
 
 
 load_dotenv()
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("needle")
+
+
+def require_password() -> None:
+    """Simple shared-password gate in front of the whole app.
+
+    SECURITY NOTE: without this, anyone who could reach the URL could wipe
+    the Library, delete documents, and run paid Vertex AI calls on your GCP
+    bill. A shared password is the minimum viable protection for a demo app;
+    for real deployments put the app behind Google IAP or another identity
+    provider (see PROJECT_GUIDE.md).
+    """
+    password = os.getenv("APP_PASSWORD", "")
+
+    if not password:
+        if os.getenv("ALLOW_INSECURE_DEV") == "1":
+            st.sidebar.warning("⚠️ Running WITHOUT authentication (dev mode).")
+            return
+        st.error(
+            "APP_PASSWORD is not set. Set it in your .env file, or set "
+            "ALLOW_INSECURE_DEV=1 to run without a password on your own machine."
+        )
+        st.stop()
+
+    if st.session_state.get("authenticated"):
+        return
+
+    st.title("🔒 Needle — Login")
+    with st.form("login_form"):
+        entered = st.text_input("Password", type="password")
+        submitted = st.form_submit_button("Log in")
+
+    if submitted:
+        # hmac.compare_digest avoids leaking information via timing differences.
+        if hmac.compare_digest(entered, password):
+            st.session_state["authenticated"] = True
+            st.rerun()
+        else:
+            st.error("Incorrect password.")
+
+    st.stop()
 
 st.set_page_config(
     page_title="Needle • Research Assistant",
@@ -474,128 +524,63 @@ def build_sidebar():
         st.caption("AI research assistant for rapid discovery.")
         
 
-        # Model generation configuration controls
+        # Model generation configuration controls.
+        #
+        # SECURITY NOTE: these used to be written into a module-level dict in
+        # vertex_client, which Streamlit shares across ALL user sessions — so
+        # one visitor changing the temperature changed it for everyone. The
+        # settings now live in st.session_state (private to each browser
+        # session) and are passed explicitly into each model call.
         st.markdown("---")
-        try:
-            import vertex_client
-            current_opts = vertex_client.get_gen_options()
-        except Exception:
-            vertex_client = None
-            current_opts = {}
+        defaults = default_gen_options()
 
-        # If we requested a reset in the previous run, apply those values into
-        # the session state BEFORE widget creation so the widgets show the new values.
+        # If a reset was requested last run, overwrite the widget-backed keys
+        # BEFORE the widgets are created so they display the defaults.
         if st.session_state.pop("_reset_gen_defaults", False):
-            # Prefer explicit reset values if present, otherwise read from vertex_client
-            reset_vals = st.session_state.pop("_reset_gen_vals", None)
-            if not reset_vals and vertex_client is not None:
-                reset_vals = vertex_client.get_gen_options()
+            st.session_state["gen_temperature"] = float(defaults["temperature"])
+            st.session_state["gen_max_output_tokens"] = int(defaults["max_output_tokens"])
+            st.session_state["gen_top_k"] = int(defaults["top_k"])
 
-            if reset_vals:
-                # set widget-backed keys so the widgets pick these up on creation
-                st.session_state["gen_temperature"] = float(reset_vals.get("temperature", 0.0))
-                st.session_state["gen_max_output_tokens"] = int(reset_vals.get("max_output_tokens", 0))
-                st.session_state["gen_top_k"] = int(reset_vals.get("top_k", 0))
+        st.session_state.setdefault("gen_temperature", float(defaults["temperature"]))
+        st.session_state.setdefault("gen_max_output_tokens", int(defaults["max_output_tokens"]))
+        st.session_state.setdefault("gen_top_k", int(defaults["top_k"]))
 
         with st.expander("⚙️ Model Settings (For Experts)", expanded=False):
-            # Build widgets carefully: if a key already exists in session_state
-            # (for example after a reset), avoid passing a `value=` argument to
-            # the widget since Streamlit will raise if a widget is created with
-            # both a default value and a session value. Instead let the widget
-            # read the value from session_state by omitting `value`.
-            if "gen_temperature" in st.session_state:
-                temp = st.slider(
-                    "Temperature",
-                    0.0,
-                    1.0,
-                    step=0.01,
-                    key="gen_temperature",
-                    help="Lower = more deterministic, Higher = more creative",
-                )
-            else:
-                temp = st.slider(
-                    "Temperature",
-                    0.0,
-                    1.0,
-                    value=float(current_opts.get("temperature", 0.0)),
-                    step=0.01,
-                    key="gen_temperature",
-                    help="Lower = more deterministic, Higher = more creative",
-                )
-
-            if "gen_max_output_tokens" in st.session_state:
-                max_tokens = st.number_input(
-                    "Max output tokens (0 = disabled)",
-                    min_value=0,
-                    max_value=65536,
-                    step=1,
-                    key="gen_max_output_tokens",
-                    help="Maximum length of generated response; set to 0 to let the model use its default",
-                )
-            else:
-                max_tokens = st.number_input(
-                    "Max output tokens (0 = disabled)",
-                    min_value=0,
-                    max_value=65536,
-                    value=int(current_opts.get("max_output_tokens", 0)),
-                    step=1,
-                    key="gen_max_output_tokens",
-                    help="Maximum length of generated response; set to 0 to let the model use its default",
-                )
-
-            if "gen_top_k" in st.session_state:
-                top_k = st.number_input(
-                    "Top-k",
-                    min_value=0,
-                    max_value=1000,
-                    step=1,
-                    key="gen_top_k",
-                    help="Number of highest probability tokens to sample from (0 = disabled)",
-                )
-            else:
-                top_k = st.number_input(
-                    "Top-k",
-                    min_value=0,
-                    max_value=1000,
-                    value=int(current_opts.get("top_k", 0)),
-                    step=1,
-                    key="gen_top_k",
-                    help="Number of highest probability tokens to sample from (0 = disabled)",
-                )
-
-            if st.button("Apply Settings", key="apply_gen_opts", use_container_width=True):
-                if vertex_client is None:
-                    st.error("Vertex client not available.")
-                else:
-                    new_opts = {
-                        "temperature": float(temp),
-                        "max_output_tokens": int(max_tokens),
-                        "top_k": int(top_k),
-                    }
-                    try:
-                        vertex_client.set_gen_options(new_opts)
-                        st.success("✓ Settings updated")
-                    except Exception as e:
-                        st.error(f"Failed: {e}")
+            temp = st.slider(
+                "Temperature",
+                0.0,
+                1.0,
+                step=0.01,
+                key="gen_temperature",
+                help="Lower = more deterministic, Higher = more creative",
+            )
+            max_tokens = st.number_input(
+                "Max output tokens (0 = disabled)",
+                min_value=0,
+                max_value=65536,
+                step=1,
+                key="gen_max_output_tokens",
+                help="Maximum length of generated response; set to 0 to let the model use its default",
+            )
+            top_k = st.number_input(
+                "Top-k",
+                min_value=0,
+                max_value=1000,
+                step=1,
+                key="gen_top_k",
+                help="Number of highest probability tokens to sample from (0 = disabled)",
+            )
 
             if st.button("Reset to recommended defaults", key="reset_gen_defaults", use_container_width=True):
-                if vertex_client is None:
-                    st.error("Vertex client not available.")
-                else:
-                    recommended = {
-                        "temperature": 0.0,
-                        "max_output_tokens": 0,
-                        "top_k": 0,
-                    }
-                    try:
-                        # Update the runtime defaults in the vertex client
-                        vertex_client.set_gen_options(recommended)
-                        # Store a flag so the next run can inject these into widget state
-                        st.session_state["_reset_gen_defaults"] = True
-                        st.session_state["_reset_gen_vals"] = recommended
-                        st.rerun()
-                    except Exception as e:
-                        st.error(f"Failed to set defaults: {e}")
+                st.session_state["_reset_gen_defaults"] = True
+                st.rerun()
+
+        # Per-session options passed into every model call this session makes.
+        st.session_state["gen_options"] = {
+            "temperature": float(temp),
+            "max_output_tokens": int(max_tokens),
+            "top_k": int(top_k),
+        }
 
         # --- ArXiv Metadata Filters ---
         st.markdown("---")
@@ -995,10 +980,10 @@ def discover_papers_ui():
             st.session_state.pop("discover_source", None)
         elif has_prompt:
             with st.spinner("Turning your prompt into a search and querying papers..."):
-                rewritten = prompt_to_query(prompt_text)
+                rewritten = prompt_to_query(prompt_text, gen_options=st.session_state.get("gen_options"))
                 emb = generate_embeddings(rewritten)
                 num_papers = int(st.session_state.get("filter_num_papers", 10))
-                query_results = query_pinecone(emb, top_k=num_papers)
+                query_results = query_vector_search(emb, top_k=num_papers)
                 if not query_results:
                     st.error("No results from the index.")
                     st.session_state.pop("discover_results", None)
@@ -1040,7 +1025,7 @@ def discover_papers_ui():
 
             emb = generate_embeddings(text)
             num_papers = int(st.session_state.get("filter_num_papers", 10))
-            query_results = query_pinecone(emb, top_k=num_papers)
+            query_results = query_vector_search(emb, top_k=num_papers)
             if not query_results:
                 st.error("No results from the index.")
                 st.session_state.pop("discover_results", None)
@@ -1116,8 +1101,15 @@ def update_kb_ui():
                 with st.spinner("Downloading and indexing paper into Library..."):
                     upsert_kb(arxiv_id.strip())
                 st.success(f"Paper {arxiv_id.strip()} added to Library.")
-            except Exception as e:
-                st.error(f"Failed to add paper: {e}")
+            except ValueError as e:
+                # Our own validation errors (bad ID, oversized PDF) are safe to show.
+                st.error(str(e))
+            except Exception:
+                # SECURITY NOTE: raw exception text can leak GCP project /
+                # index resource names to visitors. Log details server-side,
+                # show a generic message to the user.
+                logger.exception("Failed to add arXiv paper %s", arxiv_id.strip())
+                st.error("Failed to add paper. Check the arXiv ID, or see the server logs.")
 
     st.markdown("---")
 
@@ -1146,11 +1138,18 @@ def update_kb_ui():
                 effective_title = (custom_title or fallback_title).strip()
 
                 with st.spinner("Indexing uploaded PDF into Library..."):
-                    doc_id_prefix = upsert_pdf_file(tmp_path, title=effective_title)
+                    # doc_slug from the ORIGINAL filename (not the random temp
+                    # file), so documents get stable, recognizable ids.
+                    doc_id_prefix = upsert_pdf_file(
+                        tmp_path,
+                        title=effective_title,
+                        doc_slug=fallback_title,
+                    )
 
                 st.success(f"Uploaded PDF added to Library: {effective_title}")
-            except Exception as e:
-                st.error(f"Failed to index uploaded PDF: {e}")
+            except Exception:
+                logger.exception("Failed to index uploaded PDF %r", uploaded_pdf.name)
+                st.error("Failed to index the uploaded PDF. See the server logs for details.")
             finally:
                 try:
                     os.remove(tmp_path)
@@ -1197,6 +1196,7 @@ def update_kb_ui():
             doc_id_prefix = label_to_id[selected_label]
             if st.button("Delete selected document from Library"):
                 with st.spinner(f"Deleting {selected_label} ..."):
+                    # Removes Firestore chunks AND the vectors in the index.
                     deleted = delete_kb_document(doc_id_prefix)
                 st.success(f"Deleted {deleted} chunks for {selected_label}.")
                 st.rerun()
@@ -1208,18 +1208,24 @@ def update_kb_ui():
     st.subheader("Danger zone")
 
     st.warning(
-        "Clearing the Library will remove all stored chunks from Firestore. "
-        "Chat with Library will no longer have any context. "
-        "This does NOT currently delete datapoints from the Vertex index."
+        "Clearing the Library permanently removes all stored chunks from "
+        "Firestore AND their vectors from the Vertex index. "
+        "Chat with Library will no longer have any context."
     )
 
-    if st.button("Clear entire Library"):
+    # Destructive action: require explicit confirmation before enabling.
+    confirmed = st.checkbox(
+        "I understand this permanently deletes ALL Library data.",
+        key="confirm_clear_kb",
+    )
+    if st.button("Clear entire Library", disabled=not confirmed):
         with st.spinner("Clearing Library..."):
             try:
                 deleted = clear_kb()
                 st.success(f"Cleared Library ({deleted} chunks removed).")
-            except Exception as e:
-                st.error(f"Failed to clear Library: {e}")
+            except Exception:
+                logger.exception("Failed to clear Library")
+                st.error("Failed to clear Library. See the server logs for details.")
 
 
 
@@ -1289,9 +1295,14 @@ def chat_with_research_ui():
     if sent and user_input.strip():
         with st.spinner("Thinking with your Library..."):
             try:
-                answer, updated_history = kb_chat(user_input.strip(), history)
-            except Exception as e:
-                st.error(f"Chat failed: {e}")
+                answer, updated_history = kb_chat(
+                    user_input.strip(),
+                    history,
+                    gen_options=st.session_state.get("gen_options"),
+                )
+            except Exception:
+                logger.exception("Chat request failed")
+                st.error("Chat failed. See the server logs for details.")
                 return
 
         st.session_state["chat_history"] = updated_history
@@ -1303,6 +1314,7 @@ def chat_with_research_ui():
 
 def main():
     apply_needle_theme()
+    require_password()
     app_mode = build_sidebar()
 
     if app_mode == "home":
