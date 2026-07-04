@@ -1,12 +1,14 @@
+# Secrets — never commit these
+.env
+*.json
+!*.example.json
 
-# venv/\.venv311/\.venv312/
-.venv311/
-.venv312/
+# Local data
+PDFs/
+
+# Python
 __pycache__/
 *.pyc
-.env
-PDFs/
-*.json
-research-assistant/
 .venv/
-.gitignore
+.venv311/
+.venv312/

@@ -1,0 +1,18 @@
+# Never bake secrets or local data into the image
+.env
+.env.*
+*.json
+
+.git
+.gitignore
+.gcloudignore
+.dockerignore
+
+PDFs/
+__pycache__/
+*.pyc
+.venv*/
+
+SECURITY_AUDIT.md
+PROJECT_GUIDE.md
+README.md

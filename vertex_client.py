@@ -1,5 +1,4 @@
 import os
-import math
 
 import vertexai
 from vertexai.generative_models import GenerativeModel
@@ -20,8 +19,7 @@ LOCATION = os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1")
 CHAT_MODEL_NAME = os.getenv("VERTEX_CHAT_MODEL", "gemini-2.0-flash-001")
 EMBED_MODEL_NAME = os.getenv("VERTEX_EMBED_MODEL", "text-embedding-004")
 
-# Max instances per embedding predict call.
-# Vertex is yelling at you at 1000 with a 250 limit, so stay <= 250.
+# Max instances per embedding predict call (Vertex caps at 250).
 EMBED_MAX_PER_CALL = int(os.getenv("VERTEX_EMBED_MAX_PER_CALL", "50"))
 MAX_TOKENS_PER_REQUEST = int(os.getenv("VERTEX_EMBED_MAX_TOKENS", "19000"))
 
@@ -29,44 +27,24 @@ MAX_TOKENS_PER_REQUEST = int(os.getenv("VERTEX_EMBED_MAX_TOKENS", "19000"))
 # init Vertex
 vertexai.init(project=PROJECT_ID, location=LOCATION)
 
-_gen_model = GenerativeModel(CHAT_MODEL_NAME)
 _embed_model = TextEmbeddingModel.from_pretrained(EMBED_MODEL_NAME)
 
 
-# --- Runtime generation options (configurable at runtime) ---
-GEN_OPTIONS = {
-    "temperature": float(os.getenv("VERTEX_TEMPERATURE", "0.0")),
-    # 0 means 'disabled' (do not send this field to the model -> model default)
-    "max_output_tokens": int(os.getenv("VERTEX_MAX_OUTPUT_TOKENS", "0")),
-    "top_k": int(os.getenv("VERTEX_TOP_K", "0")),
-}
+# --- Generation options ---
+#
+# SECURITY NOTE: options used to live in a module-level mutable dict.
+# Streamlit shares module state across ALL user sessions, so one visitor
+# changing the temperature changed it for everyone. Options are now
+# plain values passed per call; the UI keeps its own copy per session.
 
-
-def set_gen_options(opts: dict):
-    """Update generation options at runtime.
-    
-    Keys not present in `opts` are left unchanged. Values are stored in
-    the module-level GEN_OPTIONS mapping and used as defaults for subsequent
-    `generate_text` calls.
-    """
-    for k, v in (opts or {}).items():
-        if k in GEN_OPTIONS:
-            try:
-                # try to coerce numeric types safely
-                if isinstance(GEN_OPTIONS[k], int):
-                    GEN_OPTIONS[k] = int(v)
-                elif isinstance(GEN_OPTIONS[k], float):
-                    GEN_OPTIONS[k] = float(v)
-                else:
-                    GEN_OPTIONS[k] = v
-            except Exception:
-                # if conversion fails, just set raw
-                GEN_OPTIONS[k] = v
-
-
-def get_gen_options() -> dict:
-    """Return a shallow copy of the current generation options."""
-    return dict(GEN_OPTIONS)
+def default_gen_options() -> dict:
+    """Default generation options (from env, else safe defaults)."""
+    return {
+        "temperature": float(os.getenv("VERTEX_TEMPERATURE", "0.0")),
+        # 0 means 'disabled' (field not sent -> model default)
+        "max_output_tokens": int(os.getenv("VERTEX_MAX_OUTPUT_TOKENS", "0")),
+        "top_k": int(os.getenv("VERTEX_TOP_K", "0")),
+    }
 
 
 def _approx_tokens(s: str) -> int:
@@ -132,26 +110,29 @@ def embed_texts(texts):
     return all_vectors
 
 
-def generate_text(prompt: str, **kwargs) -> str:
-    """Simple wrapper around Gemini generate_content.
-    
-    Merges provided kwargs with defaults from GEN_OPTIONS. Call-specific
-    kwargs take precedence.
-    """
-    # Merge provided kwargs with defaults from GEN_OPTIONS
-    call_opts = dict(GEN_OPTIONS)
-    call_opts.update(kwargs or {})
+def generate_text(
+    prompt: str,
+    system_instruction: str | None = None,
+    gen_options: dict | None = None,
+) -> str:
+    """Call Gemini with an optional system instruction.
 
-    # Only pass generation parameters inside generation_config
-    gen_config = {
-        "temperature": call_opts.get("temperature"),
-    }
-    max_out = call_opts.get("max_output_tokens")
+    SECURITY NOTE: `system_instruction` is sent through the model's dedicated
+    system channel instead of being concatenated into the user prompt. This
+    keeps our instructions separate from untrusted text (user questions,
+    retrieved PDF chunks), which makes prompt injection harder.
+    """
+    opts = default_gen_options()
+    opts.update(gen_options or {})
+
+    gen_config = {"temperature": float(opts.get("temperature", 0.0))}
+    max_out = opts.get("max_output_tokens")
     if isinstance(max_out, int) and max_out >= 1:
         gen_config["max_output_tokens"] = max_out
-    top_k_val = call_opts.get("top_k")
+    top_k_val = opts.get("top_k")
     if isinstance(top_k_val, int) and top_k_val >= 1:
         gen_config["top_k"] = top_k_val
 
-    resp = _gen_model.generate_content(prompt, generation_config=gen_config)
+    model = GenerativeModel(CHAT_MODEL_NAME, system_instruction=system_instruction)
+    resp = model.generate_content(prompt, generation_config=gen_config)
     return (resp.text or "").strip()

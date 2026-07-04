@@ -2,6 +2,11 @@
 
 LLM-powered research assistant built on **Google Cloud Vertex AI**, **Vertex Vector Search**, and **Firestore**.
 
+> **Start here:** [PROJECT_GUIDE.md](PROJECT_GUIDE.md) is the up-to-date,
+> beginner-friendly walkthrough of the whole project, including setup steps
+> and an explanation of the security hardening applied to this codebase.
+> See [SECURITY_AUDIT.md](SECURITY_AUDIT.md) for the audit that motivated it.
+
 ## What this app does
 
 - **Prompt → Paper**  

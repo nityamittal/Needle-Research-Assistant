@@ -3,13 +3,22 @@
 from dotenv import load_dotenv
 load_dotenv()
 
+import logging
 import os
 from typing import List, Dict, Any
 
 from google.cloud import aiplatform_v1
 
+logger = logging.getLogger(__name__)
+
 # --- Config ---
-PROJECT_ID = os.getenv("GOOGLE_CLOUD_PROJECT") or "[redacted-project-number]"
+# SECURITY NOTE: no hardcoded fallback project here. Falling back silently to
+# somebody's real project number meant a misconfigured deployment would write
+# to the wrong (real) GCP project. Fail loudly instead.
+PROJECT_ID = os.getenv("GOOGLE_CLOUD_PROJECT")
+if not PROJECT_ID:
+    raise RuntimeError("GOOGLE_CLOUD_PROJECT must be set")
+
 LOCATION = os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1")
 INDEX_ID_PAPERS = os.getenv("VS_PAPERS_INDEX_ID")
 INDEX_ID_KB = os.getenv("VS_KB_INDEX_ID")
@@ -28,22 +37,8 @@ client_options = {
 
 client = aiplatform_v1.IndexServiceClient(client_options=client_options)
 
-print(f"[vs_upsert] PROJECT_ID = {PROJECT_ID}")
-print(f"[vs_upsert] LOCATION   = {LOCATION}")
-print(f"[vs_upsert] PARENT_PAPERS = {PARENT_PAPERS}")
-print(f"[vs_upsert] PARENT_KB     = {PARENT_KB}")
-
-# Optional sanity: check the index exists + state
-try:
-    idx = client.get_index(name=PARENT_PAPERS)
-    print(
-        "[vs_upsert] Papers index state=",
-        getattr(idx, "state", None),
-        "update_method=",
-        getattr(idx, "index_update_method", None),
-    )
-except Exception as e:
-    print(f"[vs_upsert] get_index FAILED for papers index: {e}")
+# How many datapoints to send per remove request.
+_REMOVE_BATCH = 100
 
 
 def _to_float_list(vec) -> list[float]:
@@ -73,8 +68,28 @@ def upsert_datapoints(index_parent: str, items: List[Dict[str, Any]]) -> None:
         index=index_parent,
         datapoints=datapoints,
     )
-    print(f"[vs_upsert] Upserting {len(datapoints)} datapoints into {index_parent}")
+    logger.info("Upserting %d datapoints", len(datapoints))
     client.upsert_datapoints(request=req)
+
+
+def remove_datapoints(index_parent: str, datapoint_ids: List[str]) -> None:
+    """
+    Remove datapoints from a Vector Search index.
+
+    SECURITY/PRIVACY NOTE: previously, deleting a Library document only removed
+    its Firestore metadata — the embedding vectors stayed in the index forever.
+    'Deleted' content therefore still existed and still influenced retrieval.
+    This actually removes the vectors.
+    """
+    ids = [str(i) for i in datapoint_ids if i]
+    for start in range(0, len(ids), _REMOVE_BATCH):
+        batch = ids[start : start + _REMOVE_BATCH]
+        req = aiplatform_v1.RemoveDatapointsRequest(
+            index=index_parent,
+            datapoint_ids=batch,
+        )
+        logger.info("Removing %d datapoints", len(batch))
+        client.remove_datapoints(request=req)
 
 
 def upsert_papers(items: List[Dict[str, Any]]) -> None:
@@ -83,3 +98,7 @@ def upsert_papers(items: List[Dict[str, Any]]) -> None:
 
 def upsert_kb(items: List[Dict[str, Any]]) -> None:
     upsert_datapoints(PARENT_KB, items)
+
+
+def remove_kb_datapoints(datapoint_ids: List[str]) -> None:
+    remove_datapoints(PARENT_KB, datapoint_ids)

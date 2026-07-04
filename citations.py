@@ -38,13 +38,10 @@ def _fetch_opencitations_citations(
     oc_token: Optional[str] = None,
 ) -> List[dict]:
     """
-    Hit /citations/{id} on OpenCitations Index v2. :contentReference[oaicite:0]{index=0}
+    Hit /citations/{id} on OpenCitations Index v2.
 
     id must be 'doi:<DOI>'.
     """
-    import requests
-
-def _fetch_opencitations_citations(doi: str, oc_token: Optional[str] = None):
     id_param = f"doi:{doi}"
     url = f"{OPENCITATIONS_BASE}/citations/{id_param}"
 
