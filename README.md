@@ -124,3 +124,14 @@ Both indexes must use the same embedding dimension as your configured embedding 
 ```bash
 pip install -r requirements.txt
 streamlit run app.py
+
+## Security status
+
+This is a demo / portfolio project and is **not intended to be deployed
+publicly as-is**: the Streamlit app has no authentication in front of
+destructive operations (see [SECURITY_AUDIT.md](SECURITY_AUDIT.md)).
+Run it locally or behind an authenticated proxy (e.g. IAP) only.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
